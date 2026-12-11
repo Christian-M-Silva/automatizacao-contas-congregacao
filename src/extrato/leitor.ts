@@ -1,6 +1,7 @@
 import { formatarReais } from './conversao.js'
 import { classificarLinha, type Linha } from './linhas.js'
 import type { Centavos, DataISO, Extrato, Natureza, NomeSecao, Periodo, Secao, TotalSecao, Transacao } from './tipos.js'
+import { validarSecoes } from './validacao.js'
 
 type LinhaDeValores = Extract<Linha, { categoria: 'valores' }>
 
@@ -88,6 +89,8 @@ export function lerExtrato(texto: string): Extrato {
   }
 
   if (secaoAtual) throw new Error('O extrato terminou sem a linha Total da última seção.')
+
+  validarSecoes(secoes)
 
   const primeira = secoes[0]
   const ultima = secoes.at(-1)
