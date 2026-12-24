@@ -1,8 +1,8 @@
 # Spec: Automação do Fechamento Mensal de Contas
 
-> **Status:** Rascunho v0.3
+> **Status:** Rascunho v0.4
 > **Autor:** Christian
-> **Última atualização:** 30/11/2026
+> **Última atualização:** 24/12/2026
 > **Marcador de dúvida:** itens com `[PRECISA ESCLARECER]` devem ser resolvidos antes de implementar a parte correspondente.
 
 ---
@@ -40,6 +40,7 @@ O projeto serve para aprender: parsing de PDF, uso de LLM com saída estruturada
 - Preenchimento automático no site, com login feito manualmente pelo usuário.
 - Conferência de saldo (site × extrato).
 - Fluxo de fechamento do mês com pausas para confirmação.
+- **Zerar o mês**: apagar todas as atividades de um mês no site, para testar ou refazer (seção 7.1).
 
 ### 2.2 Fora do escopo da V1 (candidatos à V2)
 - Leitura dos recibos físicos por foto (OCR/visão).
@@ -62,6 +63,7 @@ O projeto serve para aprender: parsing de PDF, uso de LLM com saída estruturada
 | **Congregação** | Parte do donativo destinada à congregação local. |
 | **Plano de lançamentos** | Lista de atividades que a ferramenta vai criar, gerada antes da execução para revisão. |
 | **Mês de referência** | Mês que está sendo lançado/fechado. |
+| **Zerar o mês** | Apagar todas as atividades do mês no site, deixando "Entradas" e "Conta" com "Nenhuma atividade", como antes de lançar. |
 
 ---
 
@@ -239,7 +241,7 @@ Qualquer outro débito (ex.: gráfica, presentes, compras avulsas no cartão) **
 - URL: `https://hub.jw.org/field-accounting/pt/{CONGREGATION_ID}/congregation/sheets` (ID fica em `.env`).
 - Login é feito **manualmente pelo usuário** no navegador aberto pela ferramenta. A ferramenta não guarda senha. Pode reaproveitar a sessão (storage state) entre execuções.
 - Selecionar o mês de referência.
-- Se o mês estiver **fechado**: pedir confirmação ao usuário antes de clicar em **Reabrir mês**.
+- Se o mês estiver **fechado**: pedir confirmação ao usuário antes de clicar em **Reabrir mês**. Se houver meses **seguintes** fechados, o site reabre todos eles junto: avisar isso na confirmação.
 
 ### Etapa 2: Donativos recolhidos (um por recibo)
 Para cada recibo:
@@ -339,6 +341,58 @@ Verificação extra (aviso, não bloqueio):
 3. Clicar em **Registrar remessa e fechar o mês**.
 4. Informar: *"Mês fechado. Confira no site."*
 
+### 7.1 Fluxo separado: zerar o mês
+
+**Para que serve:** testar a ferramenta, ou apagar um mês e lançar tudo de novo com a automação.
+
+É um comando próprio (ex.: `zerar --mes 2026-12`). **Nunca** roda dentro do fluxo normal (etapas 0 a 7) nem é sugerido como correção de erro.
+
+**Estado final esperado** (exemplo: dezembro/2026 antes de qualquer lançamento):
+
+| Onde no site | Como deve ficar |
+|---|---|
+| Detalhes da atividade → **Entradas** | "Nenhuma atividade", saldo R$ 0,00 |
+| Detalhes da atividade → **Conta** | "Nenhuma atividade", saldo igual ao saldo inicial (930,06) |
+| Resumo → Recolhido, Não depositado, Depositado | 0,00 |
+| Resumo → Donativos depositados, Donativos eletrônicos, Despesas pagas | 0,00 |
+| Resumo → **Saldo** | Igual ao **Saldo inicial** (930,06) |
+| **Movimentação final (RASCUNHO)** → Para Betel | **Continua aparecendo** (520,00). Não é atividade lançada, então a ferramenta não mexe nela. |
+
+**Passos:**
+1. Usuário informa o mês. Não existe mês padrão: sem o mês, o comando não roda.
+2. Login manual e smoke check (RNF-11), como na etapa 1.
+3. Se o mês estiver **fechado**: parar e avisar que ele precisa ser reaberto no site antes. Por enquanto, só zera mês **aberto** (Z-09).
+4. Ler todas as atividades de "Entradas" e "Conta" e guardar o saldo inicial.
+5. Se não houver nenhuma: informar *"O mês já está zerado"* e terminar.
+6. Salvar uma **cópia de segurança** das atividades em `/data/backups/` (Z-02).
+7. Mostrar a lista do que será apagado, com quantidade e total por tipo, destacando as atividades que **não** foram lançadas pela ferramenta (Z-04).
+8. Pedir confirmação: o usuário **digita o mês** (ex.: `12/2026`). Um simples "sim" não basta.
+9. Apagar uma atividade por vez:
+   1. Em "Detalhes da atividade", abrir o bloco **Entradas** ou **Conta**, se estiver recolhido.
+   2. Clicar na descrição da atividade (ex.: **Donativos recolhidos**). Abre a tela da atividade.
+   3. Conferir se a data e o valor são os da atividade esperada (Z-10).
+   4. Clicar em **Excluir** (ao lado de "Editar").
+   5. Abre a tela de confirmação, com o aviso *"Você quer excluir isso?"*. Só com esse aviso na tela, clicar no **Excluir** vermelho (ao lado de "Cancelar").
+   6. Voltar ao mês e conferir que a atividade sumiu da lista antes de ir para a próxima.
+10. Conferir o estado final com a tabela acima e gerar o relatório.
+
+**Regras:**
+
+| # | Regra |
+|---|---|
+| Z-01 | Apaga **todas** as atividades do mês, inclusive as lançadas à mão. Nunca toca em outro mês: antes de cada exclusão, confere se a tela é a do mês informado. |
+| Z-02 | Sem cópia de segurança salva, não apaga nada. A cópia guarda, de cada atividade: tipo, data, valor, descrição e observação. Serve para consulta e para relançar à mão se preciso; restaurar automaticamente fica fora da V1. |
+| Z-03 | Não altera a "Movimentação final" nem a resolução mensal. |
+| Z-04 | A origem de cada atividade (ferramenta ou manual) vem do log de execução (RNF-07). Se não estiver no log, é tratada como manual. |
+| Z-05 | Depois de zerar, os registros daquele mês no log de execução passam para o status **zerado**. Sem isso, a retomada (RNF-06) acharia que as atividades ainda estão lançadas. |
+| Z-06 | Se falhar no meio: parar, tirar screenshot e mostrar o que foi e o que não foi apagado. Rodar de novo apaga só o que restou, sem sobrescrever a cópia de segurança anterior. |
+| Z-07 | Se o saldo final for diferente do saldo inicial, ou o saldo inicial tiver mudado, avisar e mostrar a diferença. |
+| Z-08 | Com `--dry-run`, mostra a lista do que seria apagado e para, sem apagar nada. |
+| Z-09 | Só funciona em mês aberto. Zerar mês fechado fica para depois: reabrir um mês reabre também os seguintes, e isso afeta mais do que o mês escolhido. |
+| Z-10 | Antes de cada exclusão, a data e o valor na tela têm que ser iguais aos da atividade lida no passo 4. Se não forem, clicar em **Cancelar** (ou voltar) e parar. |
+
+> ⚠️ O site é o sistema real, não um ambiente de teste. Para testar, preferir um mês **aberto e ainda vazio**: assim, zerar só apaga o que o próprio teste criou.
+
 ---
 
 ## 8. Requisitos funcionais
@@ -356,6 +410,7 @@ Verificação extra (aviso, não bloqueio):
 | RF-09 | Conferir o saldo e gerar relatório (etapa 4). |
 | RF-10 | Conduzir o fechamento (etapas 5 a 7) com pausas de confirmação. |
 | RF-11 | Permitir retomar a execução a partir de uma etapa (ex.: só a etapa 6, quando o número de confirmação sair). |
+| RF-12 | Zerar um mês no site, com cópia de segurança e confirmação reforçada (seção 7.1). |
 
 ---
 
@@ -365,7 +420,7 @@ Verificação extra (aviso, não bloqueio):
 | ID | Requisito |
 |---|---|
 | RNF-01 | Nenhuma senha é armazenada. Login é sempre manual. |
-| RNF-02 | Pedir confirmação explícita antes de: reabrir mês, executar o plano, salvar o fechamento e **fechar o mês**. |
+| RNF-02 | Pedir confirmação explícita antes de: reabrir mês, executar o plano, salvar o fechamento, **fechar o mês** e **zerar o mês** (nesse caso, digitando o mês). |
 | RNF-03 | Extratos, planos e logs ficam fora do Git. |
 | RNF-04 | Sem nomes de remetentes de PIX nos lançamentos nem em logs persistidos. |
 
@@ -374,7 +429,7 @@ Verificação extra (aviso, não bloqueio):
 |---|---|
 | RNF-05 | Antes de lançar, ler as atividades já existentes no mês e **não duplicar** (chave: atividade + data + valor + descrição). |
 | RNF-06 | Se a execução falhar no meio, rodar de novo continua de onde parou, sem duplicar. |
-| RNF-07 | Cada atividade lançada é registrada num log de execução (status: planejado / lançado / erro). |
+| RNF-07 | Cada atividade lançada é registrada num log de execução (status: planejado / lançado / erro / zerado). |
 | RNF-08 | Em erro: tirar screenshot, salvar o log e parar. Não tentar "adivinhar" o próximo passo. |
 
 ### 9.3 Manutenção quando o site mudar
@@ -404,7 +459,7 @@ Requisitos:
 | Vários rendimentos no mesmo dia | Uma atividade por linha (ver C-04). |
 | Débito com histórico nunca visto | Perguntar e oferecer salvar mapeamento. |
 | Valor OM informado maior que o PIX | Rejeitar e pedir de novo. |
-| Mês já fechado | Pedir confirmação para reabrir. |
+| Mês já fechado | Pedir confirmação para reabrir, avisando que os meses seguintes fechados serão reabertos junto. |
 | Atividade já lançada no mês | Pular (RNF-05) e registrar no log. |
 | Número de confirmação ainda não disponível | Sair da etapa 6 sem salvar e marcar pendência (etapa 6, passo 5). |
 | Sessão expirada no meio da execução | Pausar, pedir novo login, retomar. |
@@ -413,6 +468,10 @@ Requisitos:
 | Linha `COD. LANC. 0` | Não lançar. É saldo de abertura (E-12). |
 | Remessa para Betel no extrato | Não lançar. Conferir com o valor da etapa 5 e sugerir a data na etapa 6 (C-07). |
 | Recolhido diferente de Depositado | Avisar (pode faltar recibo ou depósito), sem bloquear. |
+| Zerar um mês que já está vazio | Informar e terminar, sem erro. |
+| Zerar um mês com atividades lançadas à mão | Apagar também, mas destacar na lista antes da confirmação (Z-01, Z-04). |
+| Zerar um mês fechado | Parar e avisar que é preciso reabrir no site antes (Z-09). |
+| Falha no meio da limpeza | Parar e mostrar o que restou. Rodar de novo continua (Z-06). |
 
 ---
 
@@ -472,6 +531,13 @@ Cenários:
 - **Dado** o modo dry-run, **quando** a ferramenta roda, **então** nenhuma ação é feita no site.
 - **Dado** que uma atividade já existe no site, **quando** o plano é executado, **então** ela não é duplicada.
 
+### 11.4 Zerar o mês
+- **Dado** um mês com atividades, **quando** o usuário confirma digitando o mês, **então** "Entradas" e "Conta" ficam com "Nenhuma atividade" e o Saldo fica igual ao Saldo inicial.
+- **Dado** um mês com atividades, **quando** o usuário digita um mês diferente ou só "sim", **então** nada é apagado.
+- **Dado** que a cópia de segurança não pôde ser salva, **quando** o comando roda, **então** nada é apagado.
+- **Dado** um mês zerado, **quando** o fluxo normal roda de novo, **então** todas as atividades do plano são lançadas outra vez.
+- **Dado** o rascunho "Para Betel" na movimentação final, **quando** o mês é zerado, **então** o rascunho não é alterado pela ferramenta.
+
 ---
 
 ## 12. Questões em aberto
@@ -479,6 +545,12 @@ Cenários:
 Nenhuma questão bloqueante. Itens a validar na primeira execução real:
 - A "Outra atividade" (remessa) é criada pelo registro da transferência na etapa 6? (Etapa 4, momento da conferência)
 - O nome do campo e as telas batem com o descrito? (Smoke check, RNF-11)
+
+### Adicionado na v0.4
+- ✅ Fluxo para zerar o mês no site (seção 7.1, RF-12).
+- ✅ Excluir atividade: clicar na atividade → **Excluir** → confirmar em **Excluir** (7.1, passo 9).
+- ✅ Ao reabrir um mês, a remessa para Betel volta a ser rascunho sozinha.
+- ✅ Não dá para reabrir um mês sem reabrir os seguintes. O próprio site sugere e faz isso.
 
 ### Resolvidas na v0.3
 - ✅ Conferência: Saldo do site = saldo da **última linha Total** do PDF. Se não bater, avisar e parar (Etapa 4).
@@ -510,6 +582,7 @@ Nenhuma questão bloqueante. Itens a validar na primeira execução real:
 2. Classificação + mapeamentos.
 3. Entrada dos recibos + plano de lançamentos + dry-run.
 4. Playwright: login manual + smoke check + etapa 2 (recibos).
-5. Etapa 3 (extrato) + idempotência.
-6. Etapa 4 (conferência).
-7. Etapas 5 a 7 (fechamento) + retomada.
+5. Zerar o mês (7.1). Vem logo depois dos primeiros lançamentos porque permite testar as etapas seguintes várias vezes.
+6. Etapa 3 (extrato) + idempotência.
+7. Etapa 4 (conferência).
+8. Etapas 5 a 7 (fechamento) + retomada.
